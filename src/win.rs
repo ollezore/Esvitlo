@@ -321,7 +321,7 @@ pub fn http_get(url: &str) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(tls))
         .timeout(std::time::Duration::from_secs(25))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Svitlo/2.0")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Esvitlo/1.0")
         .build();
     match agent.get(url).call() {
         Ok(r) => r.into_string().map_err(|e| e.to_string()),

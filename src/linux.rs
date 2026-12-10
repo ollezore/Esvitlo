@@ -224,7 +224,7 @@ pub fn open_url(url: &str) {
 /// HTTPS через системний curl: без OpenSSL-залежностей у збірці.
 pub fn http_get(url: &str) -> Result<String, String> {
     let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--compressed", "--max-time", "25", "-A", "Mozilla/5.0 (X11; Linux x86_64) Svitlo/2.0", url])
+        .args(["-fsSL", "--compressed", "--max-time", "25", "-A", "Mozilla/5.0 (X11; Linux x86_64) Esvitlo/1.0", url])
         .output()
         .map_err(|_| "не знайдено curl (встановіть пакет curl)".to_string())?;
     if out.status.success() {
