@@ -1,0 +1,609 @@
+import { LineEdit, Switch, ListView, ScrollView } from "std-widgets.slint";
+
+export struct Seg { start: int, end: int, kind: int, label: string }
+export struct RegionItem { id: string, name: string, source: string, kind: int, selected: bool, header: bool }
+export struct GroupItem { id: string, selected: bool }
+
+global Pal {
+    out property <color> text: #E8EEF5;
+    out property <color> muted: #A9B7C6;
+    out property <color> dim: #8FA0B3;
+    out property <color> on: #3DDC97;
+    out property <color> off: #F2667A;
+    out property <color> maybe: #F5C451;
+    out property <color> card: #1B2A3A;
+    out property <color> card-hover: #243649;
+    out property <color> line: #ffffff22;
+    pure public function kind-color(k: int) -> color {
+        k == 1 ? off : k == 2 ? maybe : k == 0 ? on : dim
+    }
+}
+
+component Chevron inherits Path {
+    in property <color> color: Pal.muted;
+    width: 8px; height: 5px;
+    viewbox-width: 8; viewbox-height: 5;
+    commands: "M 0.8 0.8 L 4 4 L 7.2 0.8";
+    stroke: color; stroke-width: 1.4px; fill: transparent;
+}
+
+component Bolt inherits Path {
+    in property <color> color;
+    width: 9px; height: 12px;
+    viewbox-width: 32; viewbox-height: 32;
+    commands: "M 19 1 L 5 18 L 14 18 L 11 31 L 27 12 L 18 12 L 22 1 Z";
+    fill: color;
+}
+
+component IconButton inherits Rectangle {
+    in property <string> commands;
+    in property <float> vb: 24;
+    in property <length> size: 16px;
+    in property <bool> outline;
+    callback clicked;
+    width: 26px; height: 26px; border-radius: 13px;
+    background: ta.pressed ? #ffffff10 : ta.has-hover ? #ffffff1c : transparent;
+    Path {
+        width: root.size; height: root.size;
+        viewbox-width: root.vb; viewbox-height: root.vb;
+        commands: root.commands;
+        fill: root.outline ? transparent : ta.has-hover ? Pal.text : Pal.muted;
+        stroke: root.outline ? (ta.has-hover ? Pal.text : Pal.muted) : transparent;
+        stroke-width: root.outline ? 2px : 0px;
+        fill-rule: evenodd;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> chevron;
+    in property <length> font: 11px;
+    callback clicked;
+    width: txt.preferred-width + (chevron ? 32px : 22px);
+    height: 24px;
+    border-radius: 12px;
+    background: active ? Pal.on.with-alpha(0.22) : ta.pressed ? #1A2838 : ta.has-hover ? #2E4762 : #22344A;
+    border-width: 1px;
+    border-color: active ? Pal.on.with-alpha(0.7) : #ffffff2e;
+    txt := Text {
+        x: 11px;
+        text: root.text; font-size: root.font; color: root.active ? Pal.on : Pal.text;
+        vertical-alignment: center; height: parent.height;
+    }
+    if root.chevron: Chevron { x: txt.x + txt.preferred-width + 6px; y: (parent.height - self.height) / 2; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    callback back;
+    spacing: 6px;
+    height: 34px;
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            outline: true;
+            commands: "M 15 5 L 8 12 L 15 19";
+            clicked => { root.back(); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Text { text: root.title; font-size: 14px; font-weight: 600; color: Pal.text; }
+        if root.subtitle != "": Text { text: root.subtitle; font-size: 11px; color: Pal.dim; overflow: elide; }
+    }
+}
+
+component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    height: hint == "" ? 36px : 44px;
+    HorizontalLayout {
+        alignment: space-between;
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.title; font-size: 12.5px; color: Pal.text; }
+            if root.hint != "": Text { text: root.hint; font-size: 11px; color: Pal.dim; }
+        }
+        sw := Switch {
+            checked <=> root.checked;
+            toggled => { root.toggled(self.checked); }
+        }
+    }
+}
+
+component Section inherits Text {
+    font-size: 11px; font-weight: 600; color: Pal.dim;
+    letter-spacing: 0.6px;
+}
+
+export component Popup inherits Window {
+    title: "Світло";
+    no-frame: true;
+    always-on-top: true;
+    // Вікно прозоре й незмінного розміру; рухається лише картка всередині (анімує Slint),
+    // тож переходи плавні — ОС не перерозмірює вікно на кожному кадрі.
+    out property <length> margin: 14px;
+    out property <length> max-card: 530px;
+    width: 360px + 2 * margin;
+    height: max-card + 2 * margin;
+    background: transparent;
+    out property <length> natural-height: page == 0 ? main.preferred-height : page == 3 ? 530px : 440px;
+    changed page => { if (page == 1) { search.focus(); } }
+    // shown: картка видна (інакше згорнута на чверть і прозора)
+    in property <bool> shown: true;
+    in-out property <duration> anim-time: 220ms;
+    // картка біля верхнього краю вікна (Linux з панеллю згори)
+    in property <bool> anchor-top;
+    in property <bool> is-windows: true;
+    callback outside-click();
+    property <length> card-h: root.shown ? root.natural-height : root.natural-height * 0.25;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 12px;
+
+    // 0 — головна, 1 — області, 2 — групи, 3 — налаштування
+    in-out property <int> page: 0;
+
+    // головна
+    in property <string> region-name: "Чернівецька область";
+    in property <string> group-name: "1";
+    in property <string> badge: "Завантаження…";
+    in property <int> badge-kind: 3;
+    in property <string> caption;
+    in property <string> headline: "--:-- – --:--";
+    in property <string> sub;
+    in property <string> warn;
+    in property <string> now-text: "Зараз --:--";
+    in property <string> foot-text: "Київський час";
+    in property <string> day-label: "Сьогодні";
+    in property <bool> has-tomorrow;
+    in property <[Seg]> segments;
+    in property <bool> show-now;
+    in property <float> now-frac;
+    in property <bool> pinned;
+    in-out property <string> hover-label;
+
+    // списки
+    in property <[RegionItem]> regions;
+    in property <[GroupItem]> groups;
+    in-out property <string> region-filter;
+
+    // налаштування
+    in-out property <bool> notify: true;
+    in-out property <int> notify-minutes: 15;
+    in-out property <bool> notify-at-start: true;
+    in-out property <bool> notify-power-back: true;
+    in-out property <bool> on-taskbar: true;
+    in-out property <bool> autostart;
+    in-out property <bool> hover-open: true;
+    in property <string> source-name;
+
+    callback page-changed();
+    callback pick-region(string);
+    callback pick-group(string);
+    callback filter-changed(string);
+    callback toggle-pin();
+    callback refresh();
+    callback toggle-day();
+    callback drag();
+    callback settings-changed();
+    callback test-notify();
+    callback open-source();
+    callback quit();
+
+    public function go(p: int) { root.anim-time = 240ms; root.page = p; root.page-changed(); }
+
+    // ================= Головна =================
+    // клік повз картку (прозора частина вікна) закриває панель
+    TouchArea { clicked => { root.outside-click(); } }
+    Rectangle {
+    // тінь + картка; притиснуті до низу вікна (або до верху, якщо панель задач згори)
+    x: root.margin;
+    width: 360px;
+    height: root.card-h;
+    y: root.anchor-top ? root.margin : parent.height - root.margin - self.height;
+    animate height { duration: root.anim-time; easing: cubic-bezier(0.2, 0, 0, 1); }
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: root.anim-time; easing: ease-out; }
+    Rectangle {
+        border-radius: 12px;
+        background: #101A26;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000090;
+    }
+    Rectangle {
+    border-radius: 12px;
+    clip: true;
+    background: @linear-gradient(135deg, #1E3044 0%, #101A26 100%);
+    border-width: 1px;
+    border-color: #ffffff24;
+    Rectangle {
+        // сторінка 0: з'являється з легким зсувом і проявленням, притиснута до низу вікна
+        y: root.anchor-top ? 0px : parent.height - self.height;
+        height: main.preferred-height;
+        x: root.page == 0 ? 0px : -28px;
+        opacity: root.page == 0 ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    main := VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px;
+        spacing: 0px;
+
+        // Рядок 1: область, група, статус, налаштування
+        header := HorizontalLayout {
+            spacing: 6px;
+            height: 26px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 60px;
+                border-radius: 6px;
+                background: region-ta.has-hover ? #ffffff14 : transparent;
+                region-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.region-filter = ""; root.filter-changed(""); root.go(1); }
+                }
+                HorizontalLayout {
+                    padding-left: 3px; spacing: 6px;
+                    Text {
+                        text: root.region-name; font-size: 14px; font-weight: 600; color: Pal.text;
+                        overflow: elide; vertical-alignment: center; horizontal-stretch: 0;
+                    }
+                    VerticalLayout { alignment: center; Chevron { } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Pill {
+                    text: "гр. " + root.group-name; chevron: true;
+                    clicked => { root.go(2); }
+                }
+            }
+            VerticalLayout { alignment: center; IconButton {
+                commands: "M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z";
+                clicked => { root.go(3); }
+            } }
+        }
+
+        // Головне (за нього можна тягнути закріплене вікно)
+        Rectangle {
+        VerticalLayout {
+        HorizontalLayout {
+            alignment: center;
+            spacing: 5px;
+            height: 22px;
+            padding-top: 6px;
+            VerticalLayout { alignment: center; Bolt { color: Pal.kind-color(root.badge-kind); } }
+            Text { text: root.badge; font-size: 11.5px; font-weight: 600; color: Pal.kind-color(root.badge-kind); vertical-alignment: center; }
+            if root.caption != "": Text { text: "·"; font-size: 11.5px; color: Pal.dim; vertical-alignment: center; }
+            Text { text: root.caption; font-size: 11.5px; color: Pal.muted; vertical-alignment: center; }
+        }
+        Text { text: root.headline; font-size: 28px; font-weight: 600; color: Pal.text; horizontal-alignment: center; height: 36px; vertical-alignment: center; }
+        Text { text: root.sub; font-size: 11px; color: Pal.muted; horizontal-alignment: center; wrap: word-wrap; }
+        if root.warn != "": Text {
+            text: root.warn; font-size: 11px; color: Pal.maybe; horizontal-alignment: center; wrap: word-wrap;
+        }
+        }
+        TouchArea {
+            mouse-cursor: root.pinned ? move : default;
+            pointer-event(e) => {
+                if (root.pinned && e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.drag(); }
+            }
+        }
+        }
+
+        // Шкала
+        HorizontalLayout {
+            padding-top: 8px;
+            height: 26px;
+            Rectangle {
+                width: day-txt.preferred-width + 6px;
+                border-radius: 5px;
+                background: root.has-tomorrow && day-ta.has-hover ? #ffffff14 : transparent;
+                day-txt := Text { x: 3px; text: root.day-label; font-size: 11px; color: Pal.muted; vertical-alignment: center; height: parent.height; }
+                day-ta := TouchArea {
+                    enabled: root.has-tomorrow;
+                    mouse-cursor: root.has-tomorrow ? pointer : default;
+                    clicked => { root.toggle-day(); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.hover-label != "" ? root.hover-label : root.now-text;
+                font-size: 11px; vertical-alignment: center;
+                color: root.hover-label != "" ? Pal.text : Pal.muted;
+            }
+        }
+        bar := Rectangle {
+            height: 14px;
+            for s in root.segments: Rectangle {
+                x: bar.width * s.start / 48;
+                width: bar.width * (s.end - s.start) / 48;
+                Rectangle {
+                    x: 0; y: (parent.height - self.height) / 2;
+                    width: max(1px, parent.width - 1.5px);
+                    height: seg-ta.has-hover ? 10px : 7px;
+                    border-radius: 3px;
+                    background: Pal.kind-color(s.kind);
+                    animate height { duration: 90ms; }
+                }
+                seg-ta := TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) { root.hover-label = s.label; }
+                        else if (root.hover-label == s.label) { root.hover-label = ""; }
+                    }
+                }
+            }
+            if root.show-now: Rectangle {
+                x: bar.width * root.now-frac - 1px;
+                width: 2px; height: 14px; border-radius: 1px; background: white;
+            }
+        }
+        hours := Rectangle {
+            height: 15px;
+            for h in [0, 3, 6, 9, 12, 15, 18, 21, 24]: Text {
+                text: h < 10 ? "0" + h : "" + h;
+                font-size: 10px; color: Pal.dim;
+                x: clamp(hours.width * h / 24 - self.preferred-width / 2, 0px, hours.width - self.preferred-width);
+                y: 2px;
+            }
+        }
+
+        // Низ
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 6px;
+            height: 30px;
+            Text { text: root.foot-text; font-size: 11px; color: Pal.dim; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            VerticalLayout { alignment: center; Pill { text: root.pinned ? "Відкріпити" : "Закріпити"; active: root.pinned; clicked => { root.toggle-pin(); } } }
+            VerticalLayout { alignment: center; Pill { text: "Оновити"; clicked => { root.refresh(); } } }
+        }
+    }
+
+    }
+
+    // ================= Вибір області =================
+    Rectangle {
+        // сторінка 1: з'являється з легким зсувом і проявленням, притиснута до низу вікна
+        y: root.anchor-top ? 0px : parent.height - self.height;
+        height: 440px;
+        x: root.page == 1 ? 0px : 28px;
+        opacity: root.page == 1 ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    VerticalLayout {
+        padding: 12px; spacing: 8px;
+        PageHeader {
+            title: "Оберіть область";
+            subtitle: "ДТЕК, YASNO та обленерго";
+            back => { root.go(0); }
+        }
+        search := LineEdit {
+            placeholder-text: "Пошук: Київ, Одеська, Львів…";
+            text <=> root.region-filter;
+            edited(t) => { root.filter-changed(t); }
+        }
+        ListView {
+            for r in root.regions: Rectangle {
+                height: r.header ? 26px : 46px;
+                if r.header: Text {
+                    x: 4px; y: 8px; text: r.name; font-size: 11px; font-weight: 600; color: Pal.dim; letter-spacing: 0.6px;
+                }
+                if !r.header: Rectangle {
+                    x: 0; y: 2px; width: parent.width - 10px; height: 42px;
+                    border-radius: 10px;
+                    background: r.selected ? Pal.on.with-alpha(0.13) : row-ta.has-hover ? Pal.card-hover : Pal.card;
+                    border-width: 1px;
+                    border-color: r.selected ? Pal.on.with-alpha(0.55) : Pal.line;
+                    Rectangle {
+                        x: 0; width: 3px; height: parent.height - 16px; y: 8px; border-radius: 2px;
+                        background: r.selected ? Pal.on : transparent;
+                    }
+                    Text {
+                        x: 14px; y: 5px; text: r.name; font-size: 13px; font-weight: r.selected ? 600 : 500;
+                        color: Pal.text; width: parent.width - 120px; overflow: elide;
+                    }
+                    Text { x: 14px; y: 23px; text: r.source; font-size: 11px; color: Pal.dim; }
+                    tag := Rectangle {
+                        property <color> c: r.kind == 1 ? #F5C451 : r.kind == 2 ? #FF9F5A : #6FB7FF;
+                        x: parent.width - self.width - (r.selected ? 34px : 12px);
+                        y: (parent.height - self.height) / 2;
+                        width: tag-txt.preferred-width + 14px; height: 18px; border-radius: 9px;
+                        background: c.with-alpha(0.16);
+                        tag-txt := Text { text: r.kind == 1 ? "ДТЕК" : r.kind == 2 ? "YASNO" : "ОЕ"; font-size: 10px; font-weight: 600; color: c; x: 7px; height: parent.height; vertical-alignment: center; }
+                    }
+                    if r.selected: Path {
+                        x: parent.width - 26px; y: (parent.height - 12px) / 2; width: 14px; height: 12px;
+                        viewbox-width: 14; viewbox-height: 12;
+                        commands: "M 1.5 6.5 L 5.5 10.5 L 12.5 1.5";
+                        stroke: Pal.on; stroke-width: 2px; fill: transparent;
+                    }
+                    row-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-region(r.id); root.go(0); } }
+                }
+            }
+        }
+        if root.regions.length == 0: Text {
+            text: "Нічого не знайдено"; color: Pal.dim; horizontal-alignment: center;
+        }
+    }
+
+    }
+
+    // ================= Вибір групи =================
+    Rectangle {
+        // сторінка 2: з'являється з легким зсувом і проявленням, притиснута до низу вікна
+        y: root.anchor-top ? 0px : parent.height - self.height;
+        height: 440px;
+        x: root.page == 2 ? 0px : 28px;
+        opacity: root.page == 2 ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    VerticalLayout {
+        padding: 12px; spacing: 10px;
+        PageHeader {
+            title: "Оберіть групу";
+            subtitle: root.region-name;
+            back => { root.go(0); }
+        }
+        ScrollView {
+            property <int> cols: 5;
+            property <length> cw: (self.visible-width - 4px * (cols - 1) - 8px) / cols;
+            content-height: ceil(root.groups.length / cols) * 40px;
+            for g[i] in root.groups: Rectangle {
+                x: mod(i, cols) * (cw + 4px);
+                y: floor(i / cols) * 40px;
+                width: cw; height: 34px;
+                border-radius: 9px;
+                background: g.selected ? Pal.on.with-alpha(0.2) : gta.has-hover ? Pal.card-hover : Pal.card;
+                border-width: 1px;
+                border-color: g.selected ? Pal.on : Pal.line;
+                Text {
+                    text: g.id; font-size: 13px; font-weight: g.selected ? 700 : 500;
+                    color: g.selected ? Pal.on : Pal.text;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    width: parent.width; height: parent.height;
+                }
+                gta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-group(g.id); root.go(0); } }
+            }
+        }
+        Text {
+            text: "Номер своєї групи (черги) можна дізнатися на сайті свого обленерго або ДТЕК за адресою.";
+            font-size: 11px; color: Pal.dim; wrap: word-wrap;
+        }
+    }
+
+    }
+
+    // ================= Налаштування =================
+    Rectangle {
+        // сторінка 3: з'являється з легким зсувом і проявленням, притиснута до низу вікна
+        y: root.anchor-top ? 0px : parent.height - self.height;
+        height: 530px;
+        x: root.page == 3 ? 0px : 28px;
+        opacity: root.page == 3 ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    VerticalLayout {
+        padding: 12px; spacing: 2px;
+        PageHeader {
+            title: "Налаштування";
+            back => { root.go(0); }
+        }
+        Section { text: "СПОВІЩЕННЯ"; height: 22px; vertical-alignment: bottom; }
+        SwitchRow {
+            title: "Попереджати перед відключенням";
+            hint: root.notify ? "За " + root.notify-minutes + " хв до початку" : "Вимкнено";
+            checked <=> root.notify;
+            toggled => { root.settings-changed(); }
+        }
+        // за скільки хвилин
+        VerticalLayout {
+            spacing: 6px;
+            padding-top: 2px; padding-bottom: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                for m in [5, 10, 15, 30, 60]: Pill {
+                    text: m + " хв"; active: root.notify-minutes == m;
+                    clicked => { if (root.notify) { root.notify-minutes = m; root.settings-changed(); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Свій час:"; font-size: 11.5px; color: Pal.muted; vertical-alignment: center; }
+                Pill {
+                    text: "−";
+                    font: 13px;
+                    clicked => {
+                        if (root.notify) {
+                            root.notify-minutes = max(1, root.notify-minutes - (root.notify-minutes > 10 ? 5 : 1));
+                            root.settings-changed();
+                        }
+                    }
+                }
+                Text { text: root.notify-minutes + " хв"; font-size: 13px; font-weight: 600; color: Pal.text; vertical-alignment: center; min-width: 46px; horizontal-alignment: center; }
+                Pill {
+                    text: "+";
+                    font: 13px;
+                    clicked => {
+                        if (root.notify) {
+                            root.notify-minutes = min(180, root.notify-minutes + (root.notify-minutes >= 10 ? 5 : 1));
+                            root.settings-changed();
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        SwitchRow {
+            title: "У момент відключення";
+            checked <=> root.notify-at-start;
+            toggled => { root.settings-changed(); }
+        }
+        SwitchRow {
+            title: "Коли має з'явитися світло";
+            checked <=> root.notify-power-back;
+            toggled => { root.settings-changed(); }
+        }
+        HorizontalLayout {
+            padding-top: 4px; padding-bottom: 4px;
+            Pill { text: "Надіслати тестове сповіщення"; clicked => { root.test-notify(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.is-windows: Section { text: "ІКОНКА В ТРЕЇ"; height: 26px; vertical-alignment: bottom; }
+        if root.is-windows: HorizontalLayout {
+            spacing: 8px;
+            height: 40px;
+            Text { text: "При наведенні:"; font-size: 12.5px; color: Pal.text; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Pill {
+                text: "Показувати панель"; active: root.hover-open;
+                clicked => { root.hover-open = true; root.settings-changed(); }
+            } }
+            VerticalLayout { alignment: center; Pill {
+                text: "Лише підказка";
+                active: !root.hover-open;
+                clicked => { root.hover-open = false; root.settings-changed(); }
+            } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.is-windows: Text {
+            text: root.hover-open ? "Панель відкривається, щойно наведеш курсор на блискавку" : "Панель відкривається кліком, при наведенні — коротка підказка";
+            font-size: 11px; color: Pal.dim; wrap: word-wrap;
+        }
+        Section { text: "СИСТЕМА"; height: 26px; vertical-alignment: bottom; }
+        if root.is-windows: SwitchRow {
+            title: "Завжди на панелі завдань";
+            hint: "Іконка не ховається під «^»";
+            checked <=> root.on-taskbar;
+            toggled => { root.settings-changed(); }
+        }
+        SwitchRow {
+            title: root.is-windows ? "Запускати з Windows" : "Запускати при вході в систему";
+            checked <=> root.autostart;
+            toggled => { root.settings-changed(); }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                src-txt := Text {
+                    text: "Джерело: " + root.source-name; font-size: 11px;
+                    color: src-ta.has-hover ? Pal.text : Pal.dim; vertical-alignment: center;
+                    width: parent.width; height: parent.height; overflow: elide;
+                }
+                src-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-source(); } }
+            }
+            VerticalLayout { alignment: center; Pill { text: "Вийти з програми"; clicked => { root.quit(); } } }
+        }
+    }
+    }
+    }
+    }
+}

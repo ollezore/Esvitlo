@@ -1,0 +1,10 @@
+target/
+dist/
+*.zip
+*.png
+AppDir/
+appimagetool
+*.AppImage
+.claude/
+CLAUDE.md
+graphify-out/
